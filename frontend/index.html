@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Supply Chain & Product Warranty Tracker</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/6.13.4/ethers.umd.min.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; background: #f8fafc; color: #0f172a; }
+    h1 { margin-bottom: 0.25rem; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 1.25rem; margin-bottom: 1rem; box-shadow: 0 1px 2px rgba(0,0,0,0.04); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 1rem; }
+    input, button { padding: 0.5rem 0.75rem; margin: 0.25rem 0; border-radius: 6px; border: 1px solid #cbd5e1; width: 100%; box-sizing: border-box; }
+    button { background: #0f172a; color: #fff; border: none; cursor: pointer; font-weight: 600; }
+    button:hover { background: #334155; }
+    button.danger { background: #b91c1c; }
+    pre { background: #f1f5f9; padding: 0.75rem; border-radius: 6px; overflow-x: auto; font-size: 0.85rem; }
+    .badge { display: inline-block; padding: 0.2rem 0.5rem; border-radius: 4px; background: #e2e8f0; font-family: monospace; }
+  </style>
+</head>
+<body>
+  <h1>Supply Chain & Product Warranty DApp</h1>
+  <p>Contract: <span class="badge" id="contractAddr"></span></p>
+
+  <div class="card">
+    <button id="connectBtn" onclick="connectWallet()">Connect MetaMask</button>
+    <p>Connected Account: <span class="badge" id="accountSpan">Not connected</span></p>
+    <p id="statusMsg" style="color:#0369a1; font-weight:500;"></p>
+  </div>
+
+  <!-- Inspect Product -->
+  <div class="card">
+    <h3>Inspect Product & Repair History</h3>
+    <input type="number" id="inspectId" value="1" placeholder="Product ID (e.g. 1)" />
+    <button onclick="inspectProduct()">Fetch Product Details</button>
+    <pre id="productOutput">Click "Fetch Product Details" after connecting MetaMask...</pre>
+  </div>
+
+  <div class="grid">
+    <!-- Manufacturer -->
+    <div class="card">
+      <h3>1. Manufacturer</h3>
+      <input type="text" id="serialInput" placeholder="Serial Number (e.g. SN-2026-002)" />
+      <input type="text" id="modelInput" placeholder="Model Name (e.g. UltraPhone X)" />
+      <input type="number" id="daysInput" placeholder="Warranty Days (e.g. 365)" />
+      <button onclick="registerProduct()">Register Product</button>
+      <hr />
+      <input type="text" id="scAddrInput" placeholder="Service Center Address (0x...)" />
+      <button onclick="authorizeSC()">Authorize Service Center</button>
+    </div>
+
+    <!-- Customer -->
+    <div class="card">
+      <h3>2. Customer</h3>
+      <input type="number" id="custProdId" value="1" placeholder="Product ID" />
+      <button onclick="activateWarranty()">Activate Warranty</button>
+      <hr />
+      <input type="text" id="newOwnerInput" placeholder="New Owner Address (0x...)" />
+      <button onclick="transferOwnership()">Transfer Ownership</button>
+      <hr />
+      <input type="text" id="issueInput" placeholder="Issue Description" />
+      <button onclick="openClaim()">Open Repair Claim</button>
+    </div>
+
+    <!-- Service Center -->
+    <div class="card">
+      <h3>3. Service Center</h3>
+      <input type="number" id="scProdId" value="1" placeholder="Product ID" />
+      <input type="text" id="repairNoteInput" placeholder="Repair / Replacement / Void Note" />
+      <button onclick="completeRepair()">Complete Repair (Active)</button>
+      <button onclick="markReplaced()">Mark Replaced (Terminal)</button>
+      <button class="danger" onclick="voidWarranty()">Void Warranty (Terminal)</button>
+    </div>
+  </div>
+
+  <script>
+    const CONTRACT_ADDRESS = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
+    document.getElementById("contractAddr").textContent = CONTRACT_ADDRESS;
+
+    const ABI = [
+      "function manufacturer() view returns (address)",
+      "function authorizeServiceCenter(address _center, bool _status)",
+      "function registerProduct(string _serialNumber, string _model, uint256 _warrantyDays) returns (uint256)",
+      "function activateWarranty(uint256 _productId)",
+      "function transferOwnership(uint256 _productId, address _newOwner)",
+      "function openClaim(uint256 _productId, string _issueDescription)",
+      "function completeRepair(uint256 _productId, string _repairNote)",
+      "function markReplaced(uint256 _productId, string _note)",
+      "function voidWarranty(uint256 _productId, string _reason)",
+      "function getProductDetails(uint256 _productId) view returns (tuple(uint256 id, string serialNumber, string model, address currentOwner, uint256 warrantyDuration, uint256 expiresAt, uint256 repairCount, uint8 status) product, bool isValidNow)",
+      "function getRepairHistory(uint256 _productId) view returns (string[])"
+    ];
+
+    const STATUS_NAMES = ["MANUFACTURED", "ACTIVE", "CLAIM_PENDING", "REPLACED", "VOIDED"];
+    let provider, signer, contract;
+
+    function setStatus(msg) {
+      document.getElementById("statusMsg").textContent = msg;
+    }
+
+    async function connectWallet() {
+      if (!window.ethereum) return alert("Please install MetaMask!");
+      provider = new ethers.BrowserProvider(window.ethereum);
+      await provider.send("eth_requestAccounts", []);
+      signer = await provider.getSigner();
+      contract = new ethers.Contract(CONTRACT_ADDRESS, ABI, signer);
+      document.getElementById("accountSpan").textContent = await signer.getAddress();
+      setStatus("Wallet connected!");
+      inspectProduct();
+    }
+
+    async function inspectProduct() {
+      try {
+        const id = BigInt(document.getElementById("inspectId").value);
+        const [p, isValid] = await contract.getProductDetails(id);
+        const history = await contract.getRepairHistory(id);
+        const expires = p.expiresAt > 0n ? new Date(Number(p.expiresAt) * 1000).toLocaleString() : "Not activated";
+        document.getElementById("productOutput").textContent = JSON.stringify({
+          id: p.id.toString(),
+          serialNumber: p.serialNumber,
+          model: p.model,
+          status: STATUS_NAMES[Number(p.status)],
+          isValidNow: isValid,
+          currentOwner: p.currentOwner,
+          expiresAt: expires,
+          repairCount: p.repairCount.toString(),
+          repairHistory: history
+        }, null, 2);
+      } catch (err) {
+        document.getElementById("productOutput").textContent = err.reason || err.message;
+      }
+    }
+
+    async function runTx(fn) {
+      try {
+        setStatus("Waiting for MetaMask confirmation...");
+        const tx = await fn();
+        setStatus("Transaction sent, waiting for block...");
+        await tx.wait();
+        setStatus("Transaction confirmed!");
+        inspectProduct();
+      } catch (err) {
+        setStatus("Error: " + (err.reason || err.message));
+      }
+    }
+
+    function registerProduct() {
+      runTx(() => contract.registerProduct(
+        document.getElementById("serialInput").value,
+        document.getElementById("modelInput").value,
+        BigInt(document.getElementById("daysInput").value)
+      ));
+    }
+
+    function authorizeSC() {
+      runTx(() => contract.authorizeServiceCenter(document.getElementById("scAddrInput").value, true));
+    }
+
+    function activateWarranty() {
+      runTx(() => contract.activateWarranty(BigInt(document.getElementById("custProdId").value)));
+    }
+
+    function transferOwnership() {
+      runTx(() => contract.transferOwnership(
+        BigInt(document.getElementById("custProdId").value),
+        document.getElementById("newOwnerInput").value
+      ));
+    }
+
+    function openClaim() {
+      runTx(() => contract.openClaim(
+        BigInt(document.getElementById("custProdId").value),
+        document.getElementById("issueInput").value
+      ));
+    }
+
+    function completeRepair() {
+      runTx(() => contract.completeRepair(
+        BigInt(document.getElementById("scProdId").value),
+        document.getElementById("repairNoteInput").value
+      ));
+    }
+
+    function markReplaced() {
+      runTx(() => contract.markReplaced(
+        BigInt(document.getElementById("scProdId").value),
+        document.getElementById("repairNoteInput").value
+      ));
+    }
+
+    function voidWarranty() {
+      runTx(() => contract.voidWarranty(
+        BigInt(document.getElementById("scProdId").value),
+        document.getElementById("repairNoteInput").value
+      ));
+    }
+  </script>
+</body>
+</html>

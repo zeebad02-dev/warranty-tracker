@@ -1,0 +1,49 @@
+{
+  "_format": "hh3-sol-build-info-1",
+  "id": "solc-0_8_39-761d797bcdfee1b3bc95bde27bfa46735b93b76c",
+  "solcVersion": "0.8.39",
+  "solcLongVersion": "0.8.39+commit.ce47f2c8",
+  "compilerType": "solc",
+  "toolVersions": {
+    "hardhat": "3.24.0"
+  },
+  "userSourceNameMap": {
+    "contracts/SupplyChainWarranty.sol": "project/contracts/SupplyChainWarranty.sol"
+  },
+  "input": {
+    "language": "Solidity",
+    "settings": {
+      "evmVersion": "osaka",
+      "optimizer": {
+        "enabled": true,
+        "runs": 200
+      },
+      "outputSelection": {
+        "*": {
+          "": [
+            "ast"
+          ],
+          "*": [
+            "abi",
+            "evm.bytecode.linkReferences",
+            "evm.bytecode.object",
+            "evm.bytecode.opcodes",
+            "evm.bytecode.sourceMap",
+            "evm.deployedBytecode.immutableReferences",
+            "evm.deployedBytecode.linkReferences",
+            "evm.deployedBytecode.object",
+            "evm.deployedBytecode.opcodes",
+            "evm.deployedBytecode.sourceMap",
+            "evm.methodIdentifiers"
+          ]
+        }
+      },
+      "remappings": []
+    },
+    "sources": {
+      "project/contracts/SupplyChainWarranty.sol": {
+        "content": "// SPDX-License-Identifier: MIT\r\npragma solidity ^0.8.24;\r\n\r\ncontract SupplyChainWarranty {\r\n    enum Status {\r\n        MANUFACTURED,\r\n        ACTIVE,\r\n        CLAIM_PENDING,\r\n        REPLACED, // Terminal state\r\n        VOIDED    // Terminal state\r\n    }\r\n\r\n    struct Product {\r\n        uint256 id;\r\n        string serialNumber;\r\n        string model;\r\n        address currentOwner;\r\n        uint256 warrantyDuration; // in seconds\r\n        uint256 expiresAt;\r\n        uint256 repairCount;\r\n        Status status;\r\n    }\r\n\r\n    address public manufacturer;\r\n    uint256 public nextProductId = 1;\r\n\r\n    mapping(uint256 => Product) public products;\r\n    mapping(address => bool) public authorizedServiceCenters;\r\n    mapping(uint256 => string[]) private repairHistory;\r\n\r\n    event ServiceCenterAuthorized(address indexed center, bool authorized);\r\n    event ProductRegistered(uint256 indexed productId, string serialNumber, string model, uint256 warrantyDuration);\r\n    event WarrantyActivated(uint256 indexed productId, address indexed buyer, uint256 expiresAt);\r\n    event OwnershipTransferred(uint256 indexed productId, address indexed from, address indexed to);\r\n    event ClaimOpened(uint256 indexed productId, address indexed owner, string issueDescription);\r\n    event RepairCompleted(uint256 indexed productId, address indexed serviceCenter, string repairNote);\r\n    event WarrantyTerminated(uint256 indexed productId, Status finalStatus, string reason);\r\n\r\n    modifier onlyManufacturer() {\r\n        require(msg.sender == manufacturer, \"Only manufacturer can perform this action\");\r\n        _;\r\n    }\r\n\r\n    modifier onlyServiceCenter() {\r\n        require(authorizedServiceCenters[msg.sender], \"Caller is not an authorized service center\");\r\n        _;\r\n    }\r\n\r\n    modifier onlyProductOwner(uint256 _productId) {\r\n        require(products[_productId].id != 0, \"Product does not exist\");\r\n        require(products[_productId].currentOwner == msg.sender, \"Caller is not the current owner\");\r\n        _;\r\n    }\r\n\r\n    constructor() {\r\n        manufacturer = msg.sender;\r\n    }\r\n\r\n    function authorizeServiceCenter(address _center, bool _status) external onlyManufacturer {\r\n        require(_center != address(0), \"Invalid service center address\");\r\n        authorizedServiceCenters[_center] = _status;\r\n        emit ServiceCenterAuthorized(_center, _status);\r\n    }\r\n\r\n    function registerProduct(\r\n        string calldata _serialNumber,\r\n        string calldata _model,\r\n        uint256 _warrantyDays\r\n    ) external onlyManufacturer returns (uint256) {\r\n        require(bytes(_serialNumber).length > 0, \"Serial number required\");\r\n        require(bytes(_model).length > 0, \"Model name required\");\r\n        require(_warrantyDays > 0, \"Warranty duration must be > 0\");\r\n\r\n        uint256 productId = nextProductId++;\r\n        uint256 durationSeconds = _warrantyDays * 1 days;\r\n\r\n        products[productId] = Product({\r\n            id: productId,\r\n            serialNumber: _serialNumber,\r\n            model: _model,\r\n            currentOwner: address(0),\r\n            warrantyDuration: durationSeconds,\r\n            expiresAt: 0,\r\n            repairCount: 0,\r\n            status: Status.MANUFACTURED\r\n        });\r\n\r\n        emit ProductRegistered(productId, _serialNumber, _model, durationSeconds);\r\n        return productId;\r\n    }\r\n\r\n    function activateWarranty(uint256 _productId) external {\r\n        Product storage item = products[_productId];\r\n        require(item.id != 0, \"Product does not exist\");\r\n        require(item.status == Status.MANUFACTURED, \"Warranty already activated or invalid\");\r\n\r\n        item.currentOwner = msg.sender;\r\n        item.expiresAt = block.timestamp + item.warrantyDuration;\r\n        item.status = Status.ACTIVE;\r\n\r\n        emit WarrantyActivated(_productId, msg.sender, item.expiresAt);\r\n    }\r\n\r\n    function transferOwnership(uint256 _productId, address _newOwner) external onlyProductOwner(_productId) {\r\n        require(_newOwner != address(0) && _newOwner != msg.sender, \"Invalid new owner\");\r\n        Product storage item = products[_productId];\r\n        require(item.status == Status.ACTIVE, \"Item must be ACTIVE to transfer\");\r\n\r\n        address previousOwner = item.currentOwner;\r\n        item.currentOwner = _newOwner;\r\n\r\n        emit OwnershipTransferred(_productId, previousOwner, _newOwner);\r\n    }\r\n\r\n    function openClaim(uint256 _productId, string calldata _issueDescription) external onlyProductOwner(_productId) {\r\n        Product storage item = products[_productId];\r\n        require(item.status == Status.ACTIVE, \"Warranty must be ACTIVE to open a claim\");\r\n        require(block.timestamp <= item.expiresAt, \"Warranty has expired\");\r\n\r\n        item.status = Status.CLAIM_PENDING;\r\n        emit ClaimOpened(_productId, msg.sender, _issueDescription);\r\n    }\r\n\r\n    function completeRepair(uint256 _productId, string calldata _repairNote) external onlyServiceCenter {\r\n        Product storage item = products[_productId];\r\n        require(item.id != 0, \"Product does not exist\");\r\n        require(item.status == Status.CLAIM_PENDING, \"No pending claim for this product\");\r\n\r\n        item.repairCount += 1;\r\n        item.status = Status.ACTIVE;\r\n        repairHistory[_productId].push(_repairNote);\r\n\r\n        emit RepairCompleted(_productId, msg.sender, _repairNote);\r\n    }\r\n\r\n    function markReplaced(uint256 _productId, string calldata _note) external onlyServiceCenter {\r\n        Product storage item = products[_productId];\r\n        require(item.id != 0, \"Product does not exist\");\r\n        require(item.status == Status.CLAIM_PENDING, \"Item must have a pending claim to replace\");\r\n\r\n        item.status = Status.REPLACED;\r\n        repairHistory[_productId].push(_note);\r\n\r\n        emit WarrantyTerminated(_productId, Status.REPLACED, _note);\r\n    }\r\n\r\n    function voidWarranty(uint256 _productId, string calldata _reason) external onlyServiceCenter {\r\n        Product storage item = products[_productId];\r\n        require(item.id != 0, \"Product does not exist\");\r\n        require(\r\n            item.status == Status.ACTIVE || item.status == Status.CLAIM_PENDING,\r\n            \"Warranty is already terminal or not yet active\"\r\n        );\r\n\r\n        item.status = Status.VOIDED;\r\n        repairHistory[_productId].push(_reason);\r\n\r\n        emit WarrantyTerminated(_productId, Status.VOIDED, _reason);\r\n    }\r\n\r\n    function getProductDetails(uint256 _productId) external view returns (Product memory product, bool isValidNow) {\r\n        Product memory item = products[_productId];\r\n        require(item.id != 0, \"Product does not exist\");\r\n\r\n        bool valid = (item.status == Status.ACTIVE || item.status == Status.CLAIM_PENDING)\r\n            && (block.timestamp <= item.expiresAt);\r\n\r\n        return (item, valid);\r\n    }\r\n\r\n    function getRepairHistory(uint256 _productId) external view returns (string[] memory) {\r\n        require(products[_productId].id != 0, \"Product does not exist\");\r\n        return repairHistory[_productId];\r\n    }\r\n}"
+      }
+    }
+  }
+}
